@@ -12,6 +12,7 @@ read-only for now (view only). Species and nature are read-only.
 
 from __future__ import annotations
 
+import csv
 import os
 import sys
 
@@ -20,8 +21,8 @@ from PySide6.QtGui import QImage, QPixmap, QIcon, QPainter, QColor, QFont
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QToolButton,
     QComboBox, QLineEdit, QSpinBox, QCheckBox, QGroupBox, QFormLayout,
-    QHBoxLayout, QVBoxLayout, QGridLayout, QLayout, QFileDialog, QMessageBox,
-    QSplitter, QScrollArea, QStatusBar, QSizePolicy,
+        QHBoxLayout, QVBoxLayout, QGridLayout, QLayout, QFileDialog, QMessageBox,
+    QInputDialog, QSplitter, QScrollArea, QStatusBar, QSizePolicy,
 )
 
 from seaglass_inspect import Rom, Save, NATURES, STAT_KEYS
@@ -178,11 +179,15 @@ class Editor(QMainWindow):
         self.btn_apply = QPushButton("Apply to Pok\u00e9mon"); self.btn_apply.setObjectName("primary")
         self.btn_save = QPushButton("Save")
         self.btn_saveas = QPushButton("Save As\u2026")
+        self.btn_csv_party = QPushButton("Export Party CSV\u2026")
+        self.btn_csv_box = QPushButton("Export Box CSV\u2026")
         self.btn_rom.clicked.connect(self.open_rom)
         self.btn_open_save.clicked.connect(self.open_save)
         self.btn_apply.clicked.connect(self.apply_current)
         self.btn_save.clicked.connect(self.save_over)
         self.btn_saveas.clicked.connect(self.save_as)
+        self.btn_csv_party.clicked.connect(self.export_party_csv)
+        self.btn_csv_box.clicked.connect(self.export_box_csv)
         outer.addLayout(head)
         # Action buttons on their own row so the window can be narrower than the
         # combined width of all button labels (esp. with the wide pixel font).
@@ -191,7 +196,8 @@ class Editor(QMainWindow):
         actions = FlowLayout(hspacing=8, vspacing=6)
         actions.addWidget(self.cb_only_shiny)
         for b in (self.btn_rom, self.btn_open_save, self.btn_apply,
-                  self.btn_save, self.btn_saveas):
+                  self.btn_save, self.btn_saveas, self.btn_csv_party,
+                  self.btn_csv_box):
             actions.addWidget(b)
         actions_holder = QWidget(); actions_holder.setLayout(actions)
         outer.addWidget(actions_holder)
@@ -584,6 +590,94 @@ class Editor(QMainWindow):
         else:
             self.status(f"Applied to Pokemon {idx + 1}; sections touched: {touched}. "
                         "Use 'Save'/'Save As' to write a file.")
+
+        # ------------------------------------------------------------ CSV export
+    CSV_HEADERS = [
+        "#", "Dex #", "Pok\u00e9mon", "Nickname", "Gender", "Typing (Seaglass)",
+        "Nature", "Ability", "IVs", "Held Item",
+        "Move 1", "Move 2", "Move 3", "Move 4",
+    ]
+
+    def _mon_to_csv_row(self, n: int, m) -> list:
+        rom = self.rom
+        # IVs in display order HP/Atk/Def/SpA/SpD/Spe
+        iv = m.ivs
+        iv_str = "/".join(str(iv[k]) for k in ("hp", "atk", "def", "spa", "spd", "spe"))
+        # Typing (Seaglass): two type ids; collapse mono-type duplicates.
+        t1, t2 = rom.species_types(m.species)
+        types = [rom.type_name(t1)]
+        if t2 and t2 != t1:
+            types.append(rom.type_name(t2))
+        typing = "/".join(t for t in types if t and t != "None")
+        g = rom.gender(m.species, m.pid)
+        moves = m.moves
+        move_cells = [rom.move_name(moves[i]) if i < len(moves) else ""
+                      for i in range(4)]
+        return [
+            n,
+            m.species,                                   # Dex # (internal species id)
+            rom.species_name(m.species),
+            m.nickname,
+            g.capitalize(),
+            typing,
+            m.nature,
+            m.ability_name(),
+            iv_str,
+            rom.item_name(m.held_item),
+            *move_cells,
+        ]
+
+    def _write_csv(self, rows: list, default_name: str) -> bool:
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export CSV", default_name, "CSV (*.csv);;All files (*)")
+        if not path:
+            return False
+        try:
+            with open(path, "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(self.CSV_HEADERS)
+                w.writerows(rows)
+        except Exception as e:
+            QMessageBox.critical(self, "Export error", str(e)); return False
+        self.status(f"Exported {len(rows)} Pok\u00e9mon to {os.path.basename(path)}")
+        return True
+
+    def export_party_csv(self):
+        if not self.rom or not self.save:
+            QMessageBox.information(self, "No save", "Open a ROM and save first."); return
+        if not self.mons:
+            QMessageBox.information(self, "Empty party", "There are no Pok\u00e9mon in the party."); return
+        rows = [self._mon_to_csv_row(i + 1, m) for i, m in enumerate(self.mons)]
+        self._write_csv(rows, "party.csv")
+
+    def export_box_csv(self):
+        if not self.rom or not self.save:
+            QMessageBox.information(self, "No save", "Open a ROM and save first."); return
+        if not self.boxes:
+            QMessageBox.information(self, "No boxes", "No PC boxes were found."); return
+        # Let the user choose which box to export.
+        labels = []
+        for b, slots in enumerate(self.boxes):
+            count = sum(1 for x in slots if x is not None)
+            labels.append(f"Box {b + 1}  \u2014 {count}")
+        cur = self.save.current_box() if self.save else 0
+        label, ok = QInputDialog.getItem(
+            self, "Export Box CSV", "Choose a box to export:", labels,
+            cur if 0 <= cur < len(labels) else 0, False)
+        if not ok or not label:
+            return
+        b = labels.index(label)
+        slots = self.boxes[b]
+        rows = []
+        n = 0
+        for pos, mon in enumerate(slots):
+            if mon is None:
+                continue
+            n += 1
+            rows.append(self._mon_to_csv_row(n, mon))
+        if not rows:
+            QMessageBox.information(self, "Empty box", f"Box {b + 1} has no Pok\u00e9mon."); return
+        self._write_csv(rows, f"box{b + 1}.csv")
 
     def save_as(self):
         if not self.save:

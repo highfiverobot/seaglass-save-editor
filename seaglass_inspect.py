@@ -63,6 +63,32 @@ STAT_KEYS = ["hp", "atk", "def", "spe", "spa", "spd"]  # stored order in IV/EV w
 
 SHINY_THRESHOLD = 16  # Gen3: shiny if (TID^SID^PIDhi^PIDlo) < 8
 
+# Type table (pokeemerald-expansion / Seaglass order). Index 0 is "none";
+# 1..18 are the standard Gen3 types, 19 = Fairy (added by the expansion).
+# Verified length includes Fairy inserted after Dragon as in modern Seaglass.
+TYPE_NAMES = [
+    "None",       # 0
+    "Normal",     # 1
+    "Fighting",   # 2
+    "Flying",     # 3
+    "Poison",     # 4
+    "Ground",     # 5
+    "Rock",       # 6
+    "Bug",        # 7
+    "Ghost",      # 8
+    "Steel",      # 9
+    "Mystery",    # 10  ("???")
+    "Fire",       # 11
+    "Water",      # 12
+    "Grass",      # 13
+    "Electric",   # 14
+    "Psychic",    # 15
+    "Ice",        # 16
+    "Dragon",     # 17
+    "Dark",       # 18
+    "Fairy",      # 19
+]
+
 # --------------------------------------------------------------------------
 # GBA character set (subset sufficient for names)
 # --------------------------------------------------------------------------
@@ -197,6 +223,20 @@ class Rom:
         # SpeciesInfo: baseStats [HP,Atk,Def,Spe,SpA,SpD] sits 0x2C before the name.
         a = self._name_addr(species) - 0x2C
         return list(self.data[a: a + 6])
+
+    def species_types(self, species: int):
+        # Gen3 SpeciesInfo stores [type1, type2] at name-0x2C+0x06/+0x07,
+        # 1-indexed into the game's type table. Mono-type mons repeat their
+        # single type in both slots.
+        if species <= 0 or self.species_name_base is None:
+            return (0, 0)
+        a = self._name_addr(species) - 0x2C + 0x06
+        return (self.data[a], self.data[a + 1])
+
+    def type_name(self, t: int) -> str:
+        if t < 0 or t >= len(TYPE_NAMES):
+            return "???"
+        return TYPE_NAMES[t]
 
     def species_abilities(self, species: int):
         # pokeemerald-expansion: abilities[3] = [slot0, slot1, hidden] at
